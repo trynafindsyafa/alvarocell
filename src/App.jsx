@@ -7,6 +7,7 @@ import {
   FolderPlus, 
   History, 
   TrendingUp,
+  Wallet,
   Plus, 
   Trash2, 
   Edit,
@@ -46,6 +47,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('Cash');
   const [customerName, setCustomerName] = useState('Umum');
+  const [isCustomerSuggestionsOpen, setIsCustomerSuggestionsOpen] = useState(false);
   const [paidAmount, setPaidAmount] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -74,11 +76,23 @@ export default function App() {
   const [reportRange, setReportRange] = useState('daily');
   const [selectedDetailReport, setSelectedDetailReport] = useState(null);
 
+  // State Pembukuan
+  const [openingBalance, setOpeningBalance] = useState(0);
+  const [openingBalanceInput, setOpeningBalanceInput] = useState('0');
+  const [isEditingOpeningBalance, setIsEditingOpeningBalance] = useState(false);
+  const [expenses, setExpenses] = useState([]);
+  const [expenseForm, setExpenseForm] = useState({
+    title: '',
+    amount: '',
+    note: ''
+  });
+
   // Fetch Data Awal
   useEffect(() => {
     fetchCategories();
     fetchProducts();
     fetchOrders();
+    fetchCashbook();
   }, []);
 
   const fetchCategories = async () => {
@@ -92,6 +106,33 @@ export default function App() {
       .select('*, categories(name)')
       .order('name');
     if (!error && data) setProducts(data);
+  };
+
+  const fetchCashbook = async () => {
+    const { data: settings, error: settingsError } = await supabase
+      .from('cashbook_settings')
+      .select('opening_balance')
+      .eq('id', 1)
+      .maybeSingle();
+
+    if (settingsError) {
+      console.error('Gagal mengambil saldo awal:', settingsError.message);
+    } else if (settings) {
+      const balance = Number(settings.opening_balance) || 0;
+      setOpeningBalance(balance);
+      setOpeningBalanceInput(String(balance));
+    }
+
+    const { data: expenseData, error: expenseError } = await supabase
+      .from('expenses')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    if (expenseError) {
+      console.error('Gagal mengambil pengeluaran:', expenseError.message);
+    } else {
+      setExpenses(expenseData || []);
+    }
   };
 
   const fetchOrders = async () => {
@@ -408,6 +449,83 @@ export default function App() {
     else fetchOrders();
   };
 
+  // --- HANDLER PEMBUKUAN ---
+  const handleSaveOpeningBalance = async (e) => {
+    e.preventDefault();
+    const value = Number(openingBalanceInput);
+
+    if (!Number.isFinite(value) || value < 0) {
+      alert('Saldo awal harus berupa angka nol atau lebih.');
+      return;
+    }
+
+    const { error } = await supabase
+      .from('cashbook_settings')
+      .upsert({
+        id: 1,
+        opening_balance: value,
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'id' });
+
+    if (error) {
+      alert('Gagal menyimpan saldo awal: ' + error.message);
+      return;
+    }
+
+    setOpeningBalance(value);
+    setIsEditingOpeningBalance(false);
+    alert('Saldo awal berhasil disimpan.');
+  };
+
+  const handleAddExpense = async (e) => {
+    e.preventDefault();
+
+    const amount = Number(expenseForm.amount);
+    if (!expenseForm.title.trim() || !Number.isFinite(amount) || amount <= 0) {
+      alert('Isi nama pengeluaran dan nominal yang valid.');
+      return;
+    }
+
+    const { error } = await supabase.from('expenses').insert([{
+      title: expenseForm.title.trim(),
+      amount,
+      note: expenseForm.note.trim()
+    }]);
+
+    if (error) {
+      alert('Gagal menyimpan pengeluaran: ' + error.message);
+      return;
+    }
+
+    setExpenseForm({ title: '', amount: '', note: '' });
+    await fetchCashbook();
+    alert('Pengeluaran berhasil ditambahkan.');
+  };
+
+  const handleDeleteExpense = async (id) => {
+    if (!confirm('Yakin ingin menghapus pengeluaran ini?')) return;
+
+    const { error } = await supabase
+      .from('expenses')
+      .delete()
+      .eq('id', id);
+
+    if (error) {
+      alert('Gagal menghapus pengeluaran: ' + error.message);
+      return;
+    }
+
+    await fetchCashbook();
+  };
+
+  const cashIncome = orders.reduce(
+    (sum, order) => sum + (Number(order.paid_amount) || 0), 0
+  );
+  const totalExpenses = expenses.reduce(
+    (sum, expense) => sum + (Number(expense.amount) || 0), 0
+  );
+  const endingBalance = openingBalance + cashIncome - totalExpenses;
+
   // Filter Produk
   const filteredProducts = products.filter(p => {
     const matchCategory = selectedCategoryFilter === 'all' || p.category_id === selectedCategoryFilter;
@@ -548,6 +666,12 @@ export default function App() {
             >
               <TrendingUp className="w-4 h-4" /> Keuntungan
             </button>
+            <button
+              onClick={() => setActiveTab('cashbook')}
+              className={`px-3 py-1.5 sm:px-4 sm:py-2 text-xs sm:text-sm rounded-lg font-medium flex items-center gap-1.5 whitespace-nowrap transition ${activeTab === 'cashbook' ? 'bg-white text-indigo-600 shadow' : 'hover:bg-indigo-500 text-white'}`}
+            >
+              <Wallet className="w-4 h-4" /> Pembukuan
+            </button>
           </nav>
         </div>
       </header>
@@ -666,13 +790,61 @@ export default function App() {
               <div className="border-t pt-3 mt-3 space-y-2.5">
                 <div className="flex justify-between items-center text-gray-600 text-xs sm:text-sm">
                   <span>Nama Pembeli:</span>
-                  <input 
-                    type="text" 
-                    placeholder="Nama Pembeli"
-                    value={customerName} 
-                    onChange={(e) => setCustomerName(e.target.value)}
-                    className="border-b text-right text-gray-800 font-medium focus:outline-none focus:border-indigo-500 px-1 py-0.5 w-36"
-                  />
+                  <div className="relative w-36">
+                    <input
+                      type="text"
+                      placeholder="Nama Pembeli"
+                      value={customerName}
+                      autoComplete="off"
+                      onFocus={() => setIsCustomerSuggestionsOpen(true)}
+                      onBlur={() => setIsCustomerSuggestionsOpen(false)}
+                      onChange={(e) => {
+                        setCustomerName(e.target.value);
+                        setIsCustomerSuggestionsOpen(true);
+                      }}
+                      className="border-b text-right text-gray-800 font-medium focus:outline-none focus:border-indigo-500 px-1 py-0.5 w-full"
+                    />
+
+                    {isCustomerSuggestionsOpen && customerName.trim() !== '' && (
+                      <div className="absolute right-0 top-full mt-1 w-56 max-h-48 overflow-y-auto bg-white border border-gray-200 rounded-lg shadow-lg z-50 text-left">
+                        {[
+                          ...new Set(
+                            orders
+                              .map(order => (order.cashier_name || '').trim())
+                              .filter(name =>
+                                name &&
+                                name.toLowerCase() !== 'umum' &&
+                                name.toLowerCase().startsWith(customerName.trim().toLowerCase())
+                              )
+                          )
+                        ].sort((a, b) => a.localeCompare(b, 'id')).slice(0, 8).map((name) => (
+                          <button
+                            key={name}
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              setCustomerName(name);
+                              setIsCustomerSuggestionsOpen(false);
+                            }}
+                            className="block w-full text-left px-3 py-2 text-sm text-gray-700 hover:bg-indigo-50 hover:text-indigo-700 border-b border-gray-100 last:border-b-0"
+                          >
+                            {name}
+                          </button>
+                        ))}
+
+                        {orders.filter(order => {
+                          const name = (order.cashier_name || '').trim();
+                          return name &&
+                            name.toLowerCase() !== 'umum' &&
+                            name.toLowerCase().startsWith(customerName.trim().toLowerCase());
+                        }).length === 0 && (
+                          <p className="px-3 py-2 text-xs text-gray-400">
+                            Pelanggan belum ditemukan
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
                 <div className="flex justify-between items-center text-gray-600 text-xs sm:text-sm">
                   <span>Metode Bayar:</span>
@@ -1144,7 +1316,223 @@ export default function App() {
           </div>
         )}
 
+        {/* TAB 6: PEMBUKUAN */}
+        {activeTab === 'cashbook' && (
+          <div className="space-y-5 w-full">
+            <div>
+              <h2 className="text-xl sm:text-2xl font-bold text-gray-800">
+                Pembukuan Keuangan
+              </h2>
+              <p className="text-sm text-gray-500 mt-1">
+                Catatan pemasukan dan pengeluaran Alvarocell.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+              <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-200">
+                <p className="text-xs font-semibold text-gray-500 uppercase">
+                  Saldo Awal
+                </p>
+                <h3 className="text-xl font-bold text-gray-800 mt-2">
+                  Rp {openingBalance.toLocaleString('id-ID')}
+                </h3>
+                <button
+                  onClick={() => {
+                    setOpeningBalanceInput(String(openingBalance));
+                    setIsEditingOpeningBalance(true);
+                  }}
+                  className="text-xs text-indigo-600 font-semibold mt-2 hover:underline"
+                >
+                  Edit Saldo Awal
+                </button>
+              </div>
+
+              <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-200 border-l-4 border-l-green-500">
+                <p className="text-xs font-semibold text-gray-500 uppercase">
+                  Pemasukan Penjualan
+                </p>
+                <h3 className="text-xl font-bold text-green-600 mt-2">
+                  Rp {cashIncome.toLocaleString('id-ID')}
+                </h3>
+                <p className="text-xs text-gray-400 mt-2">
+                  Berdasarkan pembayaran yang diterima
+                </p>
+              </div>
+
+              <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-200 border-l-4 border-l-red-500">
+                <p className="text-xs font-semibold text-gray-500 uppercase">
+                  Pengeluaran Belanja
+                </p>
+                <h3 className="text-xl font-bold text-red-600 mt-2">
+                  Rp {totalExpenses.toLocaleString('id-ID')}
+                </h3>
+                <p className="text-xs text-gray-400 mt-2">
+                  Total pengeluaran tercatat
+                </p>
+              </div>
+
+              <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-200 border-l-4 border-l-blue-500">
+                <p className="text-xs font-semibold text-gray-500 uppercase">
+                  Saldo Akhir
+                </p>
+                <h3 className={`text-xl font-bold mt-2 ${endingBalance >= 0 ? 'text-blue-600' : 'text-red-600'}`}>
+                  Rp {endingBalance.toLocaleString('id-ID')}
+                </h3>
+                <p className="text-xs text-gray-400 mt-2">
+                  Saldo awal + pemasukan - pengeluaran
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-white p-4 sm:p-5 rounded-xl shadow-sm border border-gray-200">
+              <h3 className="font-bold text-gray-800 mb-4">
+                Tambah Pengeluaran
+              </h3>
+
+              <form onSubmit={handleAddExpense} className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  placeholder="Nama pengeluaran / belanja"
+                  value={expenseForm.title}
+                  onChange={(e) => setExpenseForm({ ...expenseForm, title: e.target.value })}
+                  className="w-full p-2.5 border rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                  required
+                />
+                <input
+                  type="number"
+                  min="1"
+                  placeholder="Nominal pengeluaran (Rp)"
+                  value={expenseForm.amount}
+                  onChange={(e) => setExpenseForm({ ...expenseForm, amount: e.target.value })}
+                  className="w-full p-2.5 border rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                  required
+                />
+                <input
+                  type="text"
+                  placeholder="Catatan (opsional)"
+                  value={expenseForm.note}
+                  onChange={(e) => setExpenseForm({ ...expenseForm, note: e.target.value })}
+                  className="w-full p-2.5 border rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="bg-indigo-600 text-white rounded-lg px-4 py-2.5 text-sm font-semibold hover:bg-indigo-700 flex items-center justify-center gap-2"
+                >
+                  <Plus className="w-4 h-4" /> Simpan Pengeluaran
+                </button>
+              </form>
+            </div>
+
+            <div className="bg-white p-4 sm:p-5 rounded-xl shadow-sm border border-gray-200">
+              <h3 className="font-bold text-gray-800 mb-4">
+                Riwayat Pengeluaran
+              </h3>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead className="bg-gray-50 border-b">
+                    <tr>
+                      <th className="p-3 text-xs font-semibold text-gray-600">Tanggal</th>
+                      <th className="p-3 text-xs font-semibold text-gray-600">Keterangan</th>
+                      <th className="p-3 text-xs font-semibold text-gray-600">Nominal</th>
+                      <th className="p-3 text-xs font-semibold text-gray-600 text-center">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y text-sm">
+                    {expenses.map((expense) => (
+                      <tr key={expense.id} className="hover:bg-gray-50">
+                        <td className="p-3 text-gray-600 whitespace-nowrap">
+                          {new Date(expense.created_at).toLocaleDateString('id-ID')}
+                        </td>
+                        <td className="p-3">
+                          <p className="font-medium text-gray-800">{expense.title}</p>
+                          {expense.note && (
+                            <p className="text-xs text-gray-400 mt-1">{expense.note}</p>
+                          )}
+                        </td>
+                        <td className="p-3 font-semibold text-red-600 whitespace-nowrap">
+                          Rp {Number(expense.amount).toLocaleString('id-ID')}
+                        </td>
+                        <td className="p-3 text-center">
+                          <button
+                            onClick={() => handleDeleteExpense(expense.id)}
+                            className="p-2 text-red-600 hover:bg-red-50 rounded-lg"
+                            title="Hapus pengeluaran"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    {expenses.length === 0 && (
+                      <tr>
+                        <td colSpan="4" className="p-5 text-center text-gray-400">
+                          Belum ada pengeluaran yang dicatat.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
       </main>
+
+      {/* MODAL EDIT SALDO AWAL */}
+      {isEditingOpeningBalance && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-xl shadow-xl w-full max-w-md p-6">
+            <div className="flex items-center justify-between mb-5">
+              <h2 className="text-xl font-bold text-gray-800">
+                Edit Saldo Awal
+              </h2>
+              <button
+                type="button"
+                onClick={() => setIsEditingOpeningBalance(false)}
+                className="text-gray-500 hover:text-gray-800 text-2xl"
+              >
+                &times;
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveOpeningBalance}>
+              <label className="block text-sm font-medium text-gray-700 mb-2">
+                Nominal Saldo Awal (Rp)
+              </label>
+
+              <input
+                type="number"
+                min="0"
+                step="any"
+                required
+                value={openingBalanceInput}
+                onChange={(e) => setOpeningBalanceInput(e.target.value)}
+                placeholder="Masukkan saldo awal"
+                className="w-full border border-gray-300 rounded-lg px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+
+              <div className="flex justify-end gap-3 mt-6">
+                <button
+                  type="button"
+                  onClick={() => setIsEditingOpeningBalance(false)}
+                  className="px-4 py-2 rounded-lg border border-gray-300 text-gray-700 hover:bg-gray-100"
+                >
+                  Batal
+                </button>
+
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700"
+                >
+                  Simpan Saldo
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* MODAL POP-UP: TAMBAH ITEM MANUAL */}
       {isCustomItemModalOpen && (
