@@ -519,7 +519,17 @@ export default function App() {
   };
 
   const cashIncome = orders.reduce(
-    (sum, order) => sum + (Number(order.paid_amount) || 0), 0
+    (sum, order) => sum + (order.order_items || []).reduce(
+      (orderProfit, item) => {
+        const sellPrice = Number(item.price) || 0;
+        const costPrice = Number(item.purchase_price) || 0;
+        const quantity = Number(item.quantity) || 0;
+
+        return orderProfit + (sellPrice - costPrice) * quantity;
+      },
+      0
+    ),
+    0
   );
   const totalExpenses = expenses.reduce(
     (sum, expense) => sum + (Number(expense.amount) || 0), 0
@@ -1349,13 +1359,13 @@ export default function App() {
 
               <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-200 border-l-4 border-l-green-500">
                 <p className="text-xs font-semibold text-gray-500 uppercase">
-                  Pemasukan Penjualan
+                  Keuntungan Bersih Penjualan
                 </p>
                 <h3 className="text-xl font-bold text-green-600 mt-2">
                   Rp {cashIncome.toLocaleString('id-ID')}
                 </h3>
                 <p className="text-xs text-gray-400 mt-2">
-                  Berdasarkan pembayaran yang diterima
+                  Selisih harga jual dan modal barang terjual
                 </p>
               </div>
 
@@ -1379,7 +1389,7 @@ export default function App() {
                   Rp {endingBalance.toLocaleString('id-ID')}
                 </h3>
                 <p className="text-xs text-gray-400 mt-2">
-                  Saldo awal + pemasukan - pengeluaran
+                  Saldo awal + keuntungan penjualan - pengeluaran
                 </p>
               </div>
             </div>
