@@ -77,6 +77,7 @@ export default function App() {
   const [selectedDetailReport, setSelectedDetailReport] = useState(null);
 
   // State Pembukuan
+  const [selectedMonth, setSelectedMonth] = useState('2026-12');
   const [openingBalance, setOpeningBalance] = useState(0);
   const [openingBalanceInput, setOpeningBalanceInput] = useState('0');
   const [isEditingOpeningBalance, setIsEditingOpeningBalance] = useState(false);
@@ -84,7 +85,8 @@ export default function App() {
   const [expenseForm, setExpenseForm] = useState({
     title: '',
     amount: '',
-    note: ''
+    note: '',
+    date: '2026-12-28'
   });
 
   // Fetch Data Awal
@@ -481,15 +483,22 @@ export default function App() {
     e.preventDefault();
 
     const amount = Number(expenseForm.amount);
-    if (!expenseForm.title.trim() || !Number.isFinite(amount) || amount <= 0) {
-      alert('Isi nama pengeluaran dan nominal yang valid.');
+    if (
+      !expenseForm.title.trim() ||
+      !Number.isFinite(amount) ||
+      amount <= 0 ||
+      !expenseForm.date ||
+      !expenseForm.date.startsWith(selectedMonth)
+    ) {
+      alert('Periksa nama, nominal, dan tanggal pengeluaran. Tanggal harus sesuai bulan yang dipilih.');
       return;
     }
 
     const { error } = await supabase.from('expenses').insert([{
       title: expenseForm.title.trim(),
       amount,
-      note: expenseForm.note.trim()
+      note: expenseForm.note.trim(),
+      created_at: new Date(`${expenseForm.date}T12:00:00`).toISOString()
     }]);
 
     if (error) {
@@ -497,7 +506,12 @@ export default function App() {
       return;
     }
 
-    setExpenseForm({ title: '', amount: '', note: '' });
+    setExpenseForm({
+      title: '',
+      amount: '',
+      note: '',
+      date: `${selectedMonth}-01`
+    });
     await fetchCashbook();
     alert('Pengeluaran berhasil ditambahkan.');
   };
@@ -518,23 +532,81 @@ export default function App() {
     await fetchCashbook();
   };
 
-  const cashIncome = orders.reduce(
-    (sum, order) => sum + (order.order_items || []).reduce(
-      (orderProfit, item) => {
-        const sellPrice = Number(item.price) || 0;
-        const costPrice = Number(item.purchase_price) || 0;
-        const quantity = Number(item.quantity) || 0;
+  // Perhitungan Pembukuan Bulanan
+  const [selectedYear, selectedMonthNumber] = selectedMonth.split('-').map(Number);
 
-        return orderProfit + (sellPrice - costPrice) * quantity;
-      },
-      0
-    ),
+  const selectedMonthStart = new Date(
+    selectedYear,
+    selectedMonthNumber - 1,
+    1
+  );
+
+  const nextMonthStart = new Date(
+    selectedYear,
+    selectedMonthNumber,
+    1
+  );
+
+  // Desember 2026 adalah bulan dasar pembukuan.
+  const baseMonthStart = new Date(2026, 11, 1);
+
+  const isWithinRange = (dateValue, start, end) => {
+    const date = new Date(dateValue);
+    return !Number.isNaN(date.getTime()) && date >= start && date < end;
+  };
+
+  const calculateOrderProfit = (order) => {
+    return (order.order_items || []).reduce((orderProfit, item) => {
+      const sellPrice = Number(item.price) || 0;
+      const costPrice = Number(item.purchase_price) || 0;
+      const quantity = Number(item.quantity) || 0;
+
+      return orderProfit + (sellPrice - costPrice) * quantity;
+    }, 0);
+  };
+
+  // Keuntungan penjualan pada bulan yang dipilih.
+  const cashIncome = orders.reduce((sum, order) => {
+    if (!isWithinRange(order.created_at, selectedMonthStart, nextMonthStart)) {
+      return sum;
+    }
+
+    return sum + calculateOrderProfit(order);
+  }, 0);
+
+  // Total pengeluaran pada bulan yang dipilih.
+  const selectedMonthExpenses = expenses.filter((expense) =>
+    isWithinRange(expense.created_at, selectedMonthStart, nextMonthStart)
+  );
+
+  const totalExpenses = selectedMonthExpenses.reduce(
+    (sum, expense) => sum + (Number(expense.amount) || 0),
     0
   );
-  const totalExpenses = expenses.reduce(
-    (sum, expense) => sum + (Number(expense.amount) || 0), 0
-  );
-  const endingBalance = openingBalance + cashIncome - totalExpenses;
+
+  // Akumulasi keuntungan dan pengeluaran sebelum bulan yang dipilih.
+  const previousProfit = orders.reduce((sum, order) => {
+    if (!isWithinRange(order.created_at, baseMonthStart, selectedMonthStart)) {
+      return sum;
+    }
+
+    return sum + calculateOrderProfit(order);
+  }, 0);
+
+  const previousExpenses = expenses.reduce((sum, expense) => {
+    if (!isWithinRange(expense.created_at, baseMonthStart, selectedMonthStart)) {
+      return sum;
+    }
+
+    return sum + (Number(expense.amount) || 0);
+  }, 0);
+
+  // Saldo awal bulan terpilih otomatis membawa saldo bulan sebelumnya.
+  const displayOpeningBalance =
+    openingBalance + previousProfit - previousExpenses;
+
+  const endingBalance =
+    displayOpeningBalance + cashIncome - totalExpenses;
 
   // Filter Produk
   const filteredProducts = products.filter(p => {
@@ -1338,23 +1410,54 @@ export default function App() {
               </p>
             </div>
 
+            <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-200">
+              <label className="block text-sm font-semibold text-gray-700 mb-2">
+                Periode Pembukuan
+              </label>
+              <input
+                type="month"
+                value={selectedMonth}
+                min="2026-12"
+                onChange={(e) => {
+                  const month = e.target.value;
+                  if (!month) return;
+                  setSelectedMonth(month);
+                  setExpenseForm((current) => ({
+                    ...current,
+                    date: `${month}-01`
+                  }));
+                }}
+                className="border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              <p className="text-xs text-gray-400 mt-2">
+                Saldo awal bulan berikutnya otomatis mengikuti saldo akhir bulan sebelumnya.
+              </p>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
               <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-200">
                 <p className="text-xs font-semibold text-gray-500 uppercase">
                   Saldo Awal
                 </p>
                 <h3 className="text-xl font-bold text-gray-800 mt-2">
-                  Rp {openingBalance.toLocaleString('id-ID')}
+                  Rp {displayOpeningBalance.toLocaleString('id-ID')}
                 </h3>
-                <button
-                  onClick={() => {
-                    setOpeningBalanceInput(String(openingBalance));
-                    setIsEditingOpeningBalance(true);
-                  }}
-                  className="text-xs text-indigo-600 font-semibold mt-2 hover:underline"
-                >
-                  Edit Saldo Awal
-                </button>
+                {selectedMonth === '2026-12' && (
+                  <button
+                    onClick={() => {
+                      setOpeningBalanceInput(String(openingBalance));
+                      setIsEditingOpeningBalance(true);
+                    }}
+                    className="text-xs text-indigo-600 font-semibold mt-2 hover:underline"
+                  >
+                    Edit Saldo Awal
+                  </button>
+                )}
+                {selectedMonth !== '2026-12' && (
+                  <p className="text-xs text-gray-400 mt-2">
+                    Otomatis dari saldo bulan sebelumnya
+                  </p>
+                )}
               </div>
 
               <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-200 border-l-4 border-l-green-500">
@@ -1418,6 +1521,19 @@ export default function App() {
                   required
                 />
                 <input
+                  type="date"
+                  value={expenseForm.date}
+                  min={`${selectedMonth}-01`}
+                  max={`${selectedMonth}-${new Date(
+                    Number(selectedMonth.split('-')[0]),
+                    Number(selectedMonth.split('-')[1]),
+                    0
+                  ).getDate()}`}
+                  onChange={(e) => setExpenseForm({ ...expenseForm, date: e.target.value })}
+                  className="w-full p-2.5 border rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                  required
+                />
+                <input
                   type="text"
                   placeholder="Catatan (opsional)"
                   value={expenseForm.note}
@@ -1449,7 +1565,7 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody className="divide-y text-sm">
-                    {expenses.map((expense) => (
+                    {selectedMonthExpenses.map((expense) => (
                       <tr key={expense.id} className="hover:bg-gray-50">
                         <td className="p-3 text-gray-600 whitespace-nowrap">
                           {new Date(expense.created_at).toLocaleDateString('id-ID')}
@@ -1474,7 +1590,7 @@ export default function App() {
                         </td>
                       </tr>
                     ))}
-                    {expenses.length === 0 && (
+                    {selectedMonthExpenses.length === 0 && (
                       <tr>
                         <td colSpan="4" className="p-5 text-center text-gray-400">
                           Belum ada pengeluaran yang dicatat.
